@@ -1,0 +1,87 @@
+name: check
+on: [push, pull_request, workflow_dispatch]
+env:
+  UPDATES: https://updates.l2livingworlds.space/releases
+  VERSION: v0.5.25
+permissions:
+  contents: read
+jobs:
+  # Installs into the files of the official update and takes everything out again.
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 25 }
+      - name: The server's files
+        run: |
+          curl -fsSLo patch.zip "$UPDATES/$VERSION-patch/L2J-Offline-Patch.zip"
+          7z x -y -oserver patch.zip > /dev/null
+          cp -r server/config-updates/. server/
+          cp server/config-backup/shipped/game/config/Server.ini server/game/config/
+          cp server/libs/GameServer.jar official.jar
+          cp server/game/modules/living-population/config/module.ini official.ini
+      - name: Install
+        shell: cmd
+        run: install.bat "%CD%\server" < NUL
+      - run: |
+          grep "^TownTalk = True" server/game/modules/living-population/config/module.ini
+          test -f server/game/modules/street-life/module.json
+          ! cmp -s server/libs/GameServer.jar official.jar
+      - name: Undo
+        shell: cmd
+        run: install.bat "%CD%\server" undo < NUL
+      - run: |
+          cmp server/libs/GameServer.jar official.jar
+          cmp server/game/modules/living-population/config/module.ini official.ini
+          test ! -e server/game/modules/street-life
+
+  # The official pack with the bots in it: starts the world, a player talks to a bot.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - id: pack
+        uses: actions/cache@v4
+        with: { path: pack.tar.gz, key: "pack-${{ env.VERSION }}" }
+      - if: steps.pack.outputs.cache-hit != 'true'
+        run: curl -fsSLo pack.tar.gz "$UPDATES/$VERSION/L2J-Offline-OneClick-Linux.tar.gz"
+      - name: Unpack and install
+        run: |
+          mkdir pack && tar -xzf pack.tar.gz -C pack
+          SERVER=$(dirname "$(dirname "$(find pack -path '*/libs/GameServer.jar')")")
+          echo "SERVER=$PWD/$SERVER" >> "$GITHUB_ENV"
+          ls "$SERVER"
+          ./install.sh "$SERVER"
+      - name: Database
+        run: |
+          sudo systemctl start mysql
+          export MYSQL_PWD=root
+          mysql -uroot -e "create database l2jmobiusinterlude; create user l2@localhost identified by 'l2'; grant all on l2jmobiusinterlude.* to l2@localhost"
+          for side in login game; do
+            cat "$SERVER"/db_installer/sql/$side/*.sql | mysql -uroot --init-command="set sql_mode=''" l2jmobiusinterlude
+            sed -i -E 's/^(Login|User) *=.*/\1 = l2/; s/^Password *=.*/Password = l2/' "$SERVER/$side/config/Database.ini"
+          done
+      - name: Start the world
+        run: |
+          JAVA="$SERVER/jre/bin/java"
+          (cd "$SERVER/login" && mkdir -p log && nohup "$JAVA" $(cat java.cfg) -jar ../libs/LoginServer.jar > log/stdout.log 2>&1 &)
+          sleep 15
+          (cd "$SERVER/game" && mkdir -p log && nohup "$JAVA" $(cat java.cfg) -jar ../libs/GameServer.jar > log/stdout.log 2>&1 &)
+          for _ in $(seq 120); do nc -z 127.0.0.1 7777 && break; sleep 5; done
+          grep "Street Life: enabled" "$SERVER/game/log/stdout.log"
+      - name: Talk to a bot
+        run: |
+          export MYSQL_PWD=l2
+          for _ in $(seq 40); do
+            BOTS=$(mysql -ul2 l2jmobiusinterlude -N -e "select char_name from characters where account_name='living_population' and char_name regexp '^[A-Za-z]+$' limit 10" | tr '\n' ' ')
+            [ -n "$BOTS" ] && break; sleep 15
+          done
+          node --openssl-legacy-provider test/hello.js $BOTS
+          ! grep -E "street-?life.*(Exception|Error)|at modules\.streetlife" "$SERVER/game/log/stdout.log"
+      - if: failure()
+        run: tail -n 80 "$SERVER"/login/log/stdout.log "$SERVER"/game/log/stdout.log

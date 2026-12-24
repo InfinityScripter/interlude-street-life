@@ -1,0 +1,12 @@
+any | апнул наконец, теперь {level}
+any | все, {level} есть
+any | {other}, я {level} взял!
+any | думал до {level} не доживу
+warm | поздравь меня) {level}!
+warm | ура, {level})
+quiet | {level}
+quiet | апнулся
+blunt | {level}, еле домучил
+blunt | наконец этот {level}
+polite | сегодня взял {level}, доволен
+polite | можно меня поздравить, {level}

@@ -1,0 +1,13 @@
+any | {other}, ты тоже в {zone} бегаешь?
+any | в {zone} сегодня народу тьма
+any | как тебе {zone}?
+any | в {zone} дроп есть вообще?
+any | видел тебя в {zone}
+warm | {other}, сосед по {zone}, привет)
+warm | {zone} наше все)
+quiet | {zone} норм
+quiet | ты из {zone}?
+blunt | {other}, это ты моих мобов в {zone} бил?
+blunt | {zone} забита, хоть вой
+polite | {other}, кажется, мы вместе в {zone} охотимся
+polite | в {zone} сейчас спокойно?

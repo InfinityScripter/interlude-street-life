@@ -1,0 +1,12 @@
+any | {other} хамит всем подряд
+any | {other} какой то нервный
+any | {other} наорал на меня ни за что
+any | с {other} лучше не разговаривать
+warm | {other} сегодня не в духе)
+warm | {other} опять ругается, бывает)
+quiet | {other} грубый
+quiet | {other} в игнор
+blunt | {other} язык без костей
+blunt | {other} только в чате смелый
+polite | {other} мог бы и повежливее
+polite | жаль, что {other} так общается

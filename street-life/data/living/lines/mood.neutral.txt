@@ -1,0 +1,14 @@
+any | прив
+any | да, слушаю
+any | сек, моб
+any | я тут
+any | что хотел?
+warm | привет)
+warm | да да, я тут)
+warm | сек, добью моба)
+quiet | мм?
+quiet | тут
+blunt | ну что?
+blunt | говори
+polite | слушаю вас
+polite | здравствуй, {player}

@@ -1,0 +1,13 @@
+any | о, привет
+any | прив, рад видеть
+any | здаров
+any | о, {player}
+warm | {player}) привет)
+warm | привет привет)
+warm | о, наконец то)
+quiet | прив
+quiet | ку
+blunt | о, явился)
+blunt | ну здаров
+polite | привет, рад тебя видеть
+polite | здравствуй, {player}

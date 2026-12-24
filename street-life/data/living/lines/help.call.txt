@@ -1,0 +1,12 @@
+any | народ, {player} на меня напал, {zone}
+any | помогите, {player} пкшит в {zone}
+any | кто рядом с {zone}, {player} меня бьет
+any | {player} пк в {zone}, сюда
+warm | спасите) {player} меня гоняет по {zone}
+warm | ребят, помогите, {player} напал
+quiet | помощь, {zone}
+quiet | {player} пк
+blunt | {player} в {zone}, вломите ему
+blunt | {player} напал, айда все сюда
+polite | помогите пожалуйста, {player} напал в {zone}
+polite | кто может подойти в {zone}? {player} нападает

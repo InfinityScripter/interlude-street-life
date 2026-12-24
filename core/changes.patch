@@ -1,0 +1,821 @@
+--- a/java/org/l2jmobius/gameserver/livingpop/ColdBot.java
++++ b/java/org/l2jmobius/gameserver/livingpop/ColdBot.java
+@@ -68,6 +68,7 @@
+ 	private volatile boolean _hotLock;
+ 	private volatile long _trainedMs; // danger towed onto this cold bot by another bot's flight, rolled at its next step; not saved
+ 	private volatile boolean _holdTrip; // a flagged hot bot: this step plans everything but a trip to town; not saved
++	private volatile long _lowUntil; // a cheat that keeps out of town until this time; not saved
+ 	private volatile boolean _olympiadTrip; // a hot noble picked for the Olympiad: its next plan out of a fight is a town visit (to the manager); not saved
+ 	private volatile boolean _unstuckTrip; // the stuck watchdog sends it to town: with no scroll it still goes (the server's own /unstuck return); not saved
+ 	private volatile boolean _emergencyTrip; // a trained hot bot wants town now (it ran out of fight); the next plan takes it; not saved
+@@ -778,7 +779,13 @@
+ 
+ 	public boolean isHoldTrip()
+ 	{
+-		return _holdTrip;
++		return _holdTrip || (System.currentTimeMillis() < _lowUntil);
++	}
++
++	/** Keeps out of town for this long. */
++	public void layLow(long ms)
++	{
++		_lowUntil = System.currentTimeMillis() + ms;
+ 	}
+ 
+ 	public void setHoldTrip(boolean holdTrip)
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingChat.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingChat.java
+@@ -36,8 +36,9 @@
+ 	 * @param text a whisper to a bot
+ 	 * @return whether it asks to join the bot's clan
+ 	 */
+-	public static boolean asksToJoinClan(String text)
++	public static boolean asksToJoinClan(String line)
+ 	{
++		final String text = LivingSpeech.heard(line);
+ 		return (text != null) && JOIN_WORD.matcher(text).find() && CLAN_WORD.matcher(text).find();
+ 	}
+ 
+@@ -49,8 +50,9 @@
+ 	 * @param text a whisper to a bot
+ 	 * @return whether it asks to join, without party talk
+ 	 */
+-	public static boolean asksToJoin(String text)
++	public static boolean asksToJoin(String line)
+ 	{
++		final String text = LivingSpeech.heard(line);
+ 		return (text != null) && JOIN_WORD.matcher(text).find() && !PARTY_WORD.matcher(text).find();
+ 	}
+ 
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingGifts.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingGifts.java
+@@ -106,7 +106,7 @@
+ 		{
+ 			return null;
+ 		}
+-		String line = text.trim().toLowerCase(Locale.ROOT).replaceAll("[!?.]+$", "").trim();
++		String line = LivingSpeech.heard(text).trim().toLowerCase(Locale.ROOT).replaceAll("[!?.]+$", "").trim();
+ 		if (line.startsWith("please "))
+ 		{
+ 			line = line.substring(7).trim();
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingPopulationManager.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingPopulationManager.java
+@@ -1215,6 +1215,88 @@
+ 		return null;
+ 	}
+ 
++	/** @return up to three grounds around this place where bots near this level hunt now, the busiest first */
++	public List<String> busyGrounds(int level, int x, int y)
++	{
++		return _social.busyGrounds(level, x, y);
++	}
++
++	/** @return where somebody near this level hunts now, out of sight but not too far from a place, or null */
++	public Location huntingSpot(int level, int x, int y)
++	{
++		return _social.huntingSpot(level, x, y);
++	}
++
++	/**
++	 * One more hunter comes to the ground of a player who is almost alone there: a bot of like level that hunts alone, far from everybody.
++	 * @param spot where it starts to hunt; the hand-off makes it a live character there
++	 */
++	public void bringHunter(Player player, Location spot)
++	{
++		final ZoneCatalog.Zone zone = _catalog.zoneAt(new ZoneCatalog.Point(spot.getX(), spot.getY(), spot.getZ()), 3000);
++		final ScheduledExecutorService executor = _executor;
++		if ((zone == null) || (executor == null) || executor.isShutdown())
++		{
++			return;
++		}
++		executor.execute(() -> // the thread that resolves cold bots, so nobody else changes the row meanwhile
++			_bots.stream().filter(bot -> !bot.isHotLock() && (bot.getParty() == 0L) && ColdLife.isHunting(bot.getActivity()) && !zone.name().equals(bot.getZone()) && zone.suits(bot.getLevel()) //
++				&& (Math.abs(bot.getLevel() - player.getLevel()) <= LivingChatter.GROUP_LEVEL_FIT) && !holdsCursed(bot) && (ColdLife.questHome(bot, _catalog.zone(bot.getZone()), _quests, _catalog) == null)).findAny().ifPresent(bot -> huntAt(bot, zone, spot, "few people there, and " + player.getName() + " is one of them")));
++	}
++
++	/** So long a cheat does not show up in town: its victim can find it on the hunting ground. */
++	private static final long LAY_LOW_MS = 20 * 60_000L;
++
++	/** A bot drops what it does in town and hunts at this spot from now on. */
++	public void sendHunting(Player live, Location spot)
++	{
++		final ZoneCatalog.Zone zone = _catalog.zoneAt(new ZoneCatalog.Point(spot.getX(), spot.getY(), spot.getZ()), 3000);
++		final ScheduledExecutorService executor = _executor;
++		if ((zone != null) && (executor != null) && !executor.isShutdown())
++		{
++			executor.execute(() -> _bots.stream().filter(bot -> bot.getCharId() == live.getObjectId()).findAny().ifPresent(bot ->
++			{
++				_handoff.release(bot.getId()); // a live bot would walk back to its errand in town
++				huntOnceCold(executor, bot, zone, spot, 30);
++			}));
++		}
++	}
++
++	/** A live bot leaves its party of bots, in its row too: out of the game party alone, the next sync would put it back. */
++	public void leaveBotParty(Player live)
++	{
++		final ColdBot bot = botOfCharacter(live.getObjectId());
++		if (bot != null)
++		{
++			bot.setParty(0L, 0L);
++		}
++		PhantomManager.getInstance().livingLeaveParty(live);
++	}
++
++	private static void huntOnceCold(ScheduledExecutorService executor, ColdBot bot, ZoneCatalog.Zone zone, Location spot, int seconds)
++	{
++		if (!bot.isHotLock())
++		{
++			bot.layLow(LAY_LOW_MS);
++			huntAt(bot, zone, spot, "it does not want to be seen in town");
++		}
++		else if ((seconds > 0) && !executor.isShutdown())
++		{
++			executor.schedule(() -> huntOnceCold(executor, bot, zone, spot, seconds - 1), 1, TimeUnit.SECONDS);
++		}
++	}
++
++	private static void huntAt(ColdBot bot, ZoneCatalog.Zone zone, Location spot, String why)
++	{
++		bot.setX(spot.getX());
++		bot.setY(spot.getY());
++		bot.setZ(spot.getZ());
++		bot.setZone(zone.name());
++		bot.setLeg(null);
++		bot.setActivity(ColdLife.HUNTING);
++		bot.getDecisions().add(LivingClock.now(), null, "Came to hunt in " + zone.name() + ": " + why);
++	}
++
+ 	/**
+ 	 * Where a living bot's character is in the world while no live character stands for it (a cold bot): its last known spot.
+ 	 * The cursed weapon map asks this for a sword a cold bot took up (CursedWeapon.getWorldPosition).
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingPopulationPlayerParties.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingPopulationPlayerParties.java
+@@ -347,7 +347,7 @@
+ 				continue;
+ 			}
+ 			final Relationships.Memory memory = bot.getRelationships().memory(other.getObjectId(), now);
+-			if (RelationRules.avoids(memory, rules))
++			if (RelationRules.avoids(memory, rules) || ((memory != null) && ((now - memory.lastPartyAt()) < PARTY_OFFER_PLAYER_GAP_MS))) // they have just parted
+ 			{
+ 				continue;
+ 			}
+@@ -358,8 +358,11 @@
+ 		if (chosen >= 0)
+ 		{
+ 			final Player other = candidates.get(chosen);
++			if (!LivingTrades.approach(other) || (_partyOfferedAt.putIfAbsent(other.getObjectId(), now) != null))
++			{
++				return; // another bot has just asked for something
++			}
+ 			_partyOffers.put(other.getObjectId(), new PartyOfferWait(bot.getId(), now));
+-			_partyOfferedAt.put(other.getObjectId(), now);
+ 			final PlayerClass playerClass = PlayerClass.getPlayerClass(live.getPlayerClass().getId());
+ 			final String activity = LivingChat.activity(bot.getActivity(), _host.ground(bot.getZone()), bot.getTown());
+ 			FakePlayerChatManager.getInstance().sendLivingPartyOffer(other, bot.getName(), live.getLevel(), _host.displayName(playerClass), _host.displayName(bot.getRace()), FakePlayerChatManager.nearestLocation(live), activity);
+@@ -370,7 +373,7 @@
+ 
+ 	static boolean mayAskToGroup(Player live, Player other)
+ 	{
+-		return (other != null) && !PhantomManager.getInstance().isPhantom(other) && (other.getClient() != null) && !other.getClient().isDetached() && other.isOnline() && !other.isInParty() //
++		return (other != null) && !PhantomManager.getInstance().isPhantom(other) && (other.getClient() != null) && !other.getClient().isDetached() && other.isOnline() && !other.isInParty() && !other.isDead() && !other.isInCombat() //
+ 			&& !other.isProcessingRequest() && !other.isPartyBanned() && (CursedWeaponsManager.getInstance().checkOwnsWeaponId(other.getObjectId()) < 0) //
+ 			&& (Math.abs(live.getLevel() - other.getLevel()) <= PARTY_LEVEL_GAP);
+ 	}
+@@ -608,7 +611,7 @@
+ 		{
+ 			final LivingPartyTravel.Plan plan = travel.start(live, owner);
+ 			final long minutes = Math.max(1L, Math.round(plan.seconds() / 60.0));
+-			_host.whisper(owner, bot.getName(), plan.teleports() ? ("omw, gk to " + plan.town() + ", ~" + minutes + " min") : ("omw, ~" + minutes + " min walk"));
++			_host.whisper(owner, bot.getName(), !plan.teleports() && (minutes < 2) ? "omw" : plan.teleports() ? ("omw, gk to " + plan.town() + ", ~" + minutes + " min") : ("omw, ~" + minutes + " min walk"));
+ 		}
+ 	}
+ 
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingPopulationSocial.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingPopulationSocial.java
+@@ -28,11 +28,13 @@
+ import java.util.Set;
+ import java.util.concurrent.ConcurrentHashMap;
+ import java.util.concurrent.ScheduledExecutorService;
++import java.util.function.Predicate;
+ import java.util.logging.Level;
+ import java.util.logging.Logger;
+ import org.l2jmobius.commons.threads.ThreadPool;
+ import org.l2jmobius.gameserver.data.sql.ClanTable;
+ import org.l2jmobius.gameserver.data.xml.NpcData;
++import org.l2jmobius.gameserver.model.Location;
+ import org.l2jmobius.gameserver.model.events.EventType;
+ import org.l2jmobius.gameserver.model.events.holders.actor.creature.OnCreatureDamageReceived;
+ import org.l2jmobius.gameserver.model.events.holders.actor.creature.OnCreatureDeath;
+@@ -748,15 +750,7 @@
+ 			{
+ 				return null;
+ 			}
+-			final Map<String, Integer> zones = new HashMap<>();
+-			for (ColdBot bot : _host.bots())
+-			{
+-				if ((bot.getZone() != null) && ColdLife.isHunting(bot.getActivity()) && (Math.abs(bot.getLevel() - level) <= LivingChatter.GROUP_LEVEL_FIT))
+-				{
+-					zones.merge(_host.ground(bot.getZone()), 1, Integer::sum);
+-				}
+-			}
+-			final List<String> top = zones.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(3).map(Map.Entry::getKey).toList();
++			final List<String> top = (asker == null) ? busyGrounds(level) : busyGrounds(level, asker.getX(), asker.getY());
+ 			if (top.isEmpty())
+ 			{
+ 				return null;
+@@ -773,6 +767,39 @@
+ 		return null;
+ 	}
+ 
++	/** @return up to three grounds where bots near this level hunt now, the busiest first */
++	List<String> busyGrounds(int level)
++	{
++		return busyGrounds(level, bot -> true);
++	}
++
++	/** The same around a place, or anywhere when nobody of this level hunts there. */
++	List<String> busyGrounds(int level, int x, int y)
++	{
++		final List<String> near = busyGrounds(level, bot -> Math.hypot(bot.getX() - x, bot.getY() - y) < 70_000);
++		return near.isEmpty() ? busyGrounds(level) : near;
++	}
++
++	/** @return where somebody near this level hunts now, out of sight but not too far from a place, or null */
++	Location huntingSpot(int level, int x, int y)
++	{
++		return _host.bots().stream().filter(bot -> (bot.getZone() != null) && ColdLife.isHunting(bot.getActivity()) && (Math.abs(bot.getLevel() - level) <= LivingChatter.GROUP_LEVEL_FIT)) //
++			.map(bot -> new Location(bot.getX(), bot.getY(), bot.getZ())).filter(spot -> (Math.hypot(spot.getX() - x, spot.getY() - y) > 8_000) && (Math.hypot(spot.getX() - x, spot.getY() - y) < 70_000)).findAny().orElse(null);
++	}
++
++	private List<String> busyGrounds(int level, Predicate<ColdBot> fits)
++	{
++		final Map<String, Integer> zones = new HashMap<>();
++		for (ColdBot bot : _host.bots())
++		{
++			if (fits.test(bot) && (bot.getZone() != null) && ColdLife.isHunting(bot.getActivity()) && (Math.abs(bot.getLevel() - level) <= LivingChatter.GROUP_LEVEL_FIT))
++			{
++				zones.merge(_host.ground(bot.getZone()).replaceFirst(", .*", ""), 1, Integer::sum);
++			}
++		}
++		return zones.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(3).map(Map.Entry::getKey).toList();
++	}
++
+ 	WorldAsk castleAsk(String text, Map<Long, Player> hot, long sim)
+ 	{
+ 		final Map<Integer, String> names = new HashMap<>();
+@@ -1424,6 +1451,11 @@
+ 		if (bot == null)
+ 		{
+ 			return false;
++		}
++		if (LivingTrades.staged((int) bot.getCharId()))
++		{
++			sender.sendPacket(new CreatureSay(sender, ChatType.WHISPER, "->" + bot.getName(), text));
++			return true; // the module that plays a scene with it heard the whisper (ON_PLAYER_CHAT) and answers
+ 		}
+ 		if (_host.handleRequestCommand(sender, bot, text))
+ 		{
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingSpeech.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingSpeech.java
+@@ -0,0 +1,116 @@
++/*
++ * This file is part of the L2J Mobius project.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++package org.l2jmobius.gameserver.livingpop;
++
++import java.util.function.Function;
++import java.util.logging.Level;
++import java.util.logging.Logger;
++
++import org.l2jmobius.gameserver.managers.PhantomManager;
++import org.l2jmobius.gameserver.model.actor.Creature;
++import org.l2jmobius.gameserver.model.actor.Player;
++
++/** Lets a module speak for the bots in the players' language. Without a module every line passes unchanged. */
++public final class LivingSpeech
++{
++	/** An answer that means the bot keeps silent. */
++	public static final String SILENCE = "[[SILENCE]]";
++	/** The brain's party tag from a module: the bot means it, so the party forms without a check of the words. */
++	public static final String PARTY_YES = "[[PARTY:sure]]";
++
++	/** What the chat brain is asked, see FakePlayerChatManager.callBridge. */
++	public record Ask(String bot, String mode, String player, String speaker, String body, String location, String kind, boolean human, String activity)
++	{
++	}
++
++	public interface Voice
++	{
++		/** @return the bot's line, with the brain's tags, or null to ask the brain */
++		String answer(Ask ask);
++
++		/** @return a player's line in the English words that the server's own parsers read */
++		String heard(String line);
++
++		/** @return whether a line with a word like "how much" asks about something that is not for sale: a teleport, a buff */
++		boolean isElse(String line);
++
++		/** @return a bot's line as the players should see it */
++		String said(String line);
++	}
++
++	private static final Logger LOGGER = Logger.getLogger(LivingSpeech.class.getName());
++	private static volatile Voice _voice;
++
++	private LivingSpeech()
++	{
++	}
++
++	public static void set(Voice voice)
++	{
++		_voice = voice;
++	}
++
++	/** @return whether a module speaks for the bots: then a party forms only by its {@link #PARTY_YES}, not by the words of its line */
++	public static boolean isSpoken()
++	{
++		return _voice != null;
++	}
++
++	public static String answer(Ask ask)
++	{
++		return use(voice -> voice.answer(ask), null);
++	}
++
++	public static String heard(String line)
++	{
++		return line == null ? null : use(voice -> voice.heard(line), line);
++	}
++
++	public static boolean isElse(String line)
++	{
++		return use(voice -> voice.isElse(line), false);
++	}
++
++	/** @param sender who says it, or null for a bot that is not in the world */
++	public static String said(Creature sender, String line)
++	{
++		return (line == null) || !isBot(sender) ? line : use(voice -> voice.said(line), line);
++	}
++
++	private static boolean isBot(Creature sender)
++	{
++		final Player player = sender == null ? null : sender.asPlayer();
++		return (sender == null) || ((player != null) && (player.getClient() == null) && PhantomManager.getInstance().isPhantom(player));
++	}
++
++	private static <T> T use(Function<Voice, T> action, T otherwise)
++	{
++		final Voice voice = _voice;
++		if (voice != null)
++		{
++			try
++			{
++				return action.apply(voice);
++			}
++			catch (Exception e)
++			{
++				LOGGER.log(Level.WARNING, "LivingSpeech: " + e.getMessage(), e);
++			}
++		}
++		return otherwise;
++	}
++}
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingTrade.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingTrade.java
+@@ -389,28 +389,30 @@
+ 
+ 	private static final Pattern CANCEL = Pattern.compile("\\b(?:nvm|nevermind|never mind|no thanks|no thx|no ty|nah|cancel|not anymore|changed my mind|dont need|don't need|no longer)\\b", Pattern.CASE_INSENSITIVE);
+ 	private static final Pattern HAGGLE = Pattern.compile("\\b(?:cheaper|lower|discount|less|too much|too high|expensive|overpriced|best price|go down|drop it|\\d+(?:[.,]\\d+)?\\s*(?:k|kk|m)\\??)\\b", Pattern.CASE_INSENSITIVE);
+-	private static final Pattern TALK = Pattern.compile("\\b(?:wts|wtb|buy|sell|selling|buying|price|pc|how much|hm|still|available|have|got|interested|want|take|deal|trade|yes|yeah|yep|ye|y|ok|okay|k|sure|deal|where|stall|shop|store|come|meet|pm|it)\\b|\\?", Pattern.CASE_INSENSITIVE);
++	private static final Pattern TALK = Pattern.compile("\\b(?:wts|wtb|buy|sell|selling|buying|price|pc|how much|available|interested|take it|deal|trade|stall|shop|store)\\b", Pattern.CASE_INSENSITIVE);
++	private static final Pattern AGREES = Pattern.compile("\\b(?:yes|yeah|yep|ye|y|ok|okay|k|sure)\\b", Pattern.CASE_INSENSITIVE);
+ 
+ 	/** @return whether a whisper calls the deal off */
+ 	public static boolean cancels(String text)
+ 	{
+-		return (text != null) && CANCEL.matcher(text).find();
++		return (text != null) && CANCEL.matcher(LivingSpeech.heard(text)).find();
+ 	}
+ 
+ 	/** @return whether a whisper tries to talk the price down (or up) */
+ 	public static boolean haggles(String text)
+ 	{
+-		return (text != null) && HAGGLE.matcher(text).find();
++		return (text != null) && HAGGLE.matcher(LivingSpeech.heard(text)).find();
+ 	}
+ 
+ 	/**
+ 	 * @param text a whisper to a bot
+ 	 * @param itemName the item of the bot's open ad or deal
++	 * @param offered whether the bot has offered it to this very player, so a plain "ok" is about it too
+ 	 * @return whether it is about that deal
+ 	 */
+-	public static boolean tradeTalk(String text, String itemName)
++	public static boolean tradeTalk(String text, String itemName, boolean offered)
+ 	{
+-		return (text != null) && (TALK.matcher(text).find() || namesItem(text, itemName));
++		return (text != null) && ((TALK.matcher(LivingSpeech.heard(text)).find() && !LivingSpeech.isElse(text)) || (offered && AGREES.matcher(LivingSpeech.heard(text)).find()) || namesItem(text, itemName));
+ 	}
+ 
+ 	/**
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingTradeDesk.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingTradeDesk.java
+@@ -450,7 +450,7 @@
+ 		}
+ 		final LivingTrade.Promise about = (mine != null) ? mine : ad;
+ 		final ItemTemplate item = (about == null) ? null : ItemData.getInstance().getTemplate(about.itemId());
+-		if ((item == null) || !LivingTrade.tradeTalk(text, itemName(item)) || LivingPopulationSocial.resents(bot, player))
++		if ((item == null) || !LivingTrade.tradeTalk(text, itemName(item), mine != null) || LivingPopulationSocial.resents(bot, player))
+ 		{
+ 			return false;
+ 		}
+--- a/java/org/l2jmobius/gameserver/livingpop/LivingTrades.java
++++ b/java/org/l2jmobius/gameserver/livingpop/LivingTrades.java
+@@ -21,6 +21,7 @@
+ package org.l2jmobius.gameserver.livingpop;
+ 
+ import java.util.Map;
++import java.util.Set;
+ import java.util.concurrent.ConcurrentHashMap;
+ 
+ import org.l2jmobius.gameserver.model.actor.Player;
+@@ -48,6 +49,11 @@
+ 	private static volatile boolean _enabled = true;
+ 	/** When each bot's open trade started, by the bot's object id. */
+ 	private static final Map<Integer, Long> STARTED = new ConcurrentHashMap<>();
++	/** Bots a module plays a scene with (street-life), by object id: the module confirms their trades and answers their whispers. */
++	private static final Set<Integer> STAGED = ConcurrentHashMap.newKeySet();
++	/** When a bot last spoke to each player on its own, by the player's object id. */
++	private static final Map<Integer, Long> APPROACHED = new ConcurrentHashMap<>();
++	private static final long APPROACH_MS = 4L * 60_000L;
+ 
+ 	private LivingTrades()
+ 	{
+@@ -65,6 +71,42 @@
+ 		return _enabled;
+ 	}
+ 
++	/**
++	 * A module answers for the bot from now on.
++	 * @param bot a living bot's character
++	 * @return false when one already does
++	 */
++	public static boolean stage(Player bot)
++	{
++		return STAGED.add(bot.getObjectId());
++	}
++
++	/** @param bot a living bot's character that answers for itself again */
++	public static void unstage(Player bot)
++	{
++		STAGED.remove(bot.getObjectId());
++	}
++
++	/**
++	 * A bot is about to speak to a player it has no answer to give: an offer, a request.
++	 * @param player who is spoken to
++	 * @return false when another bot did so in the last minutes, so this one keeps silent
++	 */
++	public static boolean approach(Player player)
++	{
++		final long now = System.currentTimeMillis();
++		return APPROACHED.merge(player.getObjectId(), now, (before, asked) -> (asked - before) < APPROACH_MS ? before : asked) == now;
++	}
++
++	/**
++	 * @param objectId a character's object id
++	 * @return whether a module answers for this bot now
++	 */
++	public static boolean staged(int objectId)
++	{
++		return STAGED.contains(objectId);
++	}
++
+ 	private static boolean isLivingBot(Player player)
+ 	{
+ 		return (player != null) && LivingPopulationManager.getInstance().isLivingBot(player.getObjectId());
+@@ -113,7 +155,7 @@
+ 			return;
+ 		}
+ 		final Player bot = trade.getPartner();
+-		if (isLivingBot(player) || !isLivingBot(bot))
++		if (isLivingBot(player) || !isLivingBot(bot) || staged(bot.getObjectId()))
+ 		{
+ 			return;
+ 		}
+--- a/java/org/l2jmobius/gameserver/managers/FakePlayerChatManager.java
++++ b/java/org/l2jmobius/gameserver/managers/FakePlayerChatManager.java
+@@ -31,6 +31,7 @@
+ import org.l2jmobius.commons.util.IXmlReader;
+ import org.l2jmobius.commons.util.Rnd;
+ import org.l2jmobius.gameserver.config.custom.FakePlayersConfig;
++import org.l2jmobius.gameserver.livingpop.LivingSpeech;
+ import org.l2jmobius.gameserver.managers.PhantomManager.PartyRole;
+ import org.l2jmobius.gameserver.managers.PhantomManager.Recruit;
+ import org.l2jmobius.gameserver.model.actor.enums.creature.Race;
+@@ -734,8 +735,9 @@
+ 	}
+ 	
+ 	// Called from ChatTrade when a real player uses trade (+) chat.
+-	public void overheardTradeChat(Player speaker, String text)
++	public void overheardTradeChat(Player speaker, String line)
+ 	{
++		final String text = LivingSpeech.heard(line);
+ 		if (SOCIAL_ENABLED && (speaker != null) && !speaker.isBotIgnored() && (text != null) && !text.isEmpty())
+ 		{
+ 			final LivingShoutReplies living = _livingShoutReplies;
+@@ -1706,8 +1708,9 @@
+ 	// Called from ChatShout when a real player uses shout (!) chat - the global world channel for chit-chat
+ 	// and LFM/looking-for-party ads. Bots banter back or answer the call (party/raid mechanics are not wired
+ 	// yet, so this is conversational fluff for now).
+-	public void overheardShout(Player speaker, String text)
++	public void overheardShout(Player speaker, String line)
+ 	{
++		final String text = LivingSpeech.heard(line);
+ 		if (!SOCIAL_ENABLED || (speaker == null) || speaker.isBotIgnored() || (text == null) || text.isEmpty())
+ 		{
+ 			return;
+@@ -2742,6 +2745,11 @@
+ 
+ 	private String callBridge(String fpcName, String mode, String playerName, String speakerName, String body, String location, String deal, boolean human, BrainDealContext dealContext, BotIdentity identity, String meetState, String meetSpot, String activity, String livingMemory)
+ 	{
++		final String own = LivingSpeech.answer(new LivingSpeech.Ask(fpcName, mode, playerName, speakerName, body, location, deal, human, activity));
++		if (own != null)
++		{
++			return own;
++		}
+ 		if (System.currentTimeMillis() < _brainDownUntil)
+ 		{
+ 			return null; // the brain was unreachable moments ago: the caller says its prewritten line now
+@@ -3019,6 +3027,11 @@
+ 				}, openerDelay);
+ 			}
+ 			final String aiReply = callBridge(botName, "WHISPER", playerName, "", message, location, "", false, null, identity, "", "", activity, (talk == null) ? null : talk.memory());
++			if (LivingSpeech.SILENCE.equals(aiReply))
++			{
++				logLivingWhisper(player, botName, message, null);
++				return;
++			}
+ 			final String clean = (aiReply == null) ? "" : ANY_TAG.matcher(aiReply).replaceAll("").trim();
+ 			final boolean tagged = (aiReply != null) && PARTY_TAG.matcher(aiReply).find();
+ 			// An answer to the bot's own party offer: the plain words decide, the brain's tag only settles an unclear line.
+@@ -3030,10 +3043,11 @@
+ 			// window, a line that promises to come or to invite ("omw", "meet u at wh", "sending inv") is a yes, and so is a
+ 			// plain yes ("sure", "k") to a line that asks to party or meet now; a line that turns them down never is.
+ 			boolean agreed = false;
+-			if ((offer == null) && !INVITE_OUT_OF_BLUE.equals(message) && hasRecentPartyTalk(player, botName))
++			final boolean sure = (aiReply != null) && aiReply.contains(LivingSpeech.PARTY_YES);
++			if ((offer == null) && !INVITE_OUT_OF_BLUE.equals(message) && (sure || hasRecentPartyTalk(player, botName)))
+ 			{
+ 				final int botAnswer = FakePlayerChatParsing.partyOfferAnswer(clean);
+-				agreed = (botAnswer >= 0) && (tagged || FakePlayerChatParsing.promisesToCome(clean) || (partyAskNow && (botAnswer > 0)));
++				agreed = sure || (!LivingSpeech.isSpoken() && (botAnswer >= 0) && (tagged || FakePlayerChatParsing.promisesToCome(clean) || (partyAskNow && (botAnswer > 0))));
+ 			}
+ 			// A clan mate asked to party (FPC-607): the bot drops what it does and says yes, whatever the brain wrote.
+ 			boolean clanYes = false;
+@@ -3062,7 +3076,7 @@
+ 			{
+ 				said = refusal;
+ 			}
+-			else if (!agreed && !offerYes && FakePlayerChatParsing.promisesToCome(said))
++			else if (!agreed && !offerYes && !LivingSpeech.isSpoken() && FakePlayerChatParsing.promisesToCome(said))
+ 			{
+ 				said = Rnd.nextBoolean() ? "cant come over rn, sry" : "nah cant rn"; // no party forms, so it does not promise to come (FPC-435)
+ 			}
+@@ -3136,7 +3150,7 @@
+ 	}
+ 
+ 	/** @return what the bot says instead of a yes the server cannot keep, or null (see {@link LivingPartyYes#refusal}) */
+-	private static String livingPartyRefusal(Player player, String botName)
++	public static String livingPartyRefusal(Player player, String botName)
+ 	{
+ 		final LivingPartyYes yes = _livingPartyYes;
+ 		if (yes == null)
+@@ -3173,7 +3187,8 @@
+ 		}
+ 	}
+ 
+-	private static void livingPartyYes(Player player, String botName, boolean comeToBot)
++	/** Forms the party a living bot has just agreed to. */
++	public static void livingPartyYes(Player player, String botName, boolean comeToBot)
+ 	{
+ 		final LivingPartyYes yes = _livingPartyYes;
+ 		if (yes != null)
+--- a/java/org/l2jmobius/gameserver/managers/FakePlayerChatParsing.java
++++ b/java/org/l2jmobius/gameserver/managers/FakePlayerChatParsing.java
+@@ -27,6 +27,8 @@
+ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
++import org.l2jmobius.gameserver.livingpop.LivingSpeech;
++
+ /**
+  * Pure, side-effect-free parsing helpers extracted from {@link FakePlayerChatManager}.<br>
+  * These translate what a player or the LLM brain typed into structured values (trade quantities, meet
+@@ -488,7 +490,7 @@
+ 		{
+ 			return false;
+ 		}
+-		final String low = text.toLowerCase();
++		final String low = LivingSpeech.heard(text).toLowerCase();
+ 		if (containsAnyLower(low, "don't", "dont", "do not", "never", "no need", "stay", "keep you", "keep him", "keep her"))
+ 		{
+ 			return false;
+@@ -509,7 +511,7 @@
+ 		{
+ 			return false;
+ 		}
+-		final String low = text.toLowerCase();
++		final String low = LivingSpeech.heard(text).toLowerCase();
+ 		return containsAnyLower(low, "don't follow", "dont follow", "do not follow", "stop following", "stop follow", "quit following", "no need to follow", "stay here", "wait here", "hold position", "don't come", "dont come");
+ 	}
+ 
+@@ -525,7 +527,7 @@
+ 		{
+ 			return false;
+ 		}
+-		final String low = text.toLowerCase();
++		final String low = LivingSpeech.heard(text).toLowerCase();
+ 		return containsAnyLower(low, "don't stay", "dont stay", "do not stay", "don't wait", "dont wait", "stop waiting", "follow me", "come with", "come along", "with me");
+ 	}
+ 
+@@ -655,7 +657,7 @@
+ 	/** @return {@code true} if a whisper brings up partying together (see {@link #PARTY_ASK}). */
+ 	public static boolean isPartyAsk(String text)
+ 	{
+-		return (text != null) && PARTY_ASK.matcher(text).find();
++		return (text != null) && PARTY_ASK.matcher(LivingSpeech.heard(text)).find();
+ 	}
+ 
+ 	private static final Set<String> _OFFER_YES_WORDS = Set.of("y", "yes", "ye", "yea", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "okey", "k", "kk", "inv", "invite", "ofc", "go", "pls", "please", "plz", "deal", "alright", "aight", "yess", "yesss");
+@@ -674,7 +676,7 @@
+ 		{
+ 			return 0;
+ 		}
+-		final String low = text.toLowerCase(Locale.ROOT).trim();
++		final String low = LivingSpeech.heard(text).toLowerCase(Locale.ROOT).trim();
+ 		boolean no = containsAnyLower(low, "no thanks", "no thank", "no ty", "not now", "not today", "not interested", "im good", "i'm good", "i am good", "im fine", "i'm fine", "maybe later", "another time", "next time", "dont want", "don't want", "do not want", "not really", "rather not", "i solo", "going solo");
+ 		boolean yes = containsAnyLower(low, "lets go", "let's go", "why not", "sounds good", "sure thing", "of course", "for sure", "come on", "inv me", "send inv", "invite me", "count me in", "im in", "i'm in", "lets do it", "let's do it");
+ 		for (String token : low.split("[^a-z']+"))
+@@ -718,7 +720,7 @@
+ 	 */
+ 	public static boolean comesToBot(String text)
+ 	{
+-		return (text != null) && COMES_TO_BOT.matcher(text).find();
++		return (text != null) && COMES_TO_BOT.matcher(LivingSpeech.heard(text)).find();
+ 	}
+ 
+ 	/**
+@@ -727,7 +729,7 @@
+ 	 */
+ 	public static boolean isMeetUpAsk(String text)
+ 	{
+-		return (text != null) && MEET_UP.matcher(text).find();
++		return (text != null) && MEET_UP.matcher(LivingSpeech.heard(text)).find();
+ 	}
+ 
+ 	/**
+@@ -757,7 +759,7 @@
+ 	 */
+ 	public static boolean promisesToCome(String line)
+ 	{
+-		return (line != null) && PROMISE.matcher(line).find();
++		return (line != null) && PROMISE.matcher(LivingSpeech.heard(line)).find();
+ 	}
+ 
+ 	// ---- WTS/WTB reliability (parser v2) ---------------------------------------------------------------------------
+--- a/java/org/l2jmobius/gameserver/managers/PhantomPartyCommands.java
++++ b/java/org/l2jmobius/gameserver/managers/PhantomPartyCommands.java
+@@ -42,6 +42,7 @@
+ import org.l2jmobius.gameserver.ai.Intention;
+ import org.l2jmobius.gameserver.config.custom.FakePlayersConfig;
+ import org.l2jmobius.gameserver.livingpop.LivingPopulationManager;
++import org.l2jmobius.gameserver.livingpop.LivingSpeech;
+ import org.l2jmobius.gameserver.managers.PhantomManager.PartyRole;
+ import org.l2jmobius.gameserver.managers.PhantomPartyManager.*;
+ import org.l2jmobius.gameserver.model.Location;
+@@ -182,7 +183,7 @@
+ 		{
+ 			return;
+ 		}
+-		final String lower = message.toLowerCase();
++		final String lower = LivingSpeech.heard(message).toLowerCase();
+ 		if (tryAlliedCommand(speaker, lower.trim()))
+ 		{
+ 			return; // an allied party order (FPC-475), answered by the server
+@@ -324,7 +325,7 @@
+ 			return false;
+ 		}
+ 
+-		final String text = message.toLowerCase().trim();
++		final String text = LivingSpeech.heard(message).toLowerCase().trim();
+ 
+ 		if (containsAny(text, "party return loot", "party hand over loot"))
+ 		{
+@@ -352,7 +353,7 @@
+ 	 */
+ 	private boolean tryCommand(Member state, Player owner, String message, boolean addressed)
+ 	{
+-		final String text = message.toLowerCase().trim();
++		final String text = LivingSpeech.heard(message).toLowerCase().trim();
+ 		final PhantomPartyCommandRules.Order combatOrder = PhantomPartyCommandRules.classify(text);
+ 		// Negative combat instructions must win before follow, camp, weapon changes or another mode can resume assist.
+ 		if (combatOrder == PhantomPartyCommandRules.Order.STOP)
+@@ -1046,19 +1047,23 @@
+ 			{
+ 				reply = applyTags(reply, s, o, message);
+ 			}
+-			if (reply.isEmpty())
++			if (reply.isEmpty() || reply.contains(LivingSpeech.SILENCE))
+ 			{
+ 				return;
+ 			}
+ 			final Player npc = s.npc;
+-			if (npc.isInParty())
++			final String line = reply;
++			ThreadPool.schedule(() ->
+ 			{
+-				npc.getParty().broadcastCreatureSay(new CreatureSay(npc, ChatType.PARTY, npc.getName(), reply), npc);
+-			}
+-			else if (o.isOnline())
+-			{
+-				o.sendPacket(new CreatureSay(npc, ChatType.WHISPER, npc.getName(), reply));
+-			}
++				if (npc.isInParty())
++				{
++					npc.getParty().broadcastCreatureSay(new CreatureSay(npc, ChatType.PARTY, npc.getName(), line), npc);
++				}
++				else if (o.isOnline())
++				{
++					o.sendPacket(new CreatureSay(npc, ChatType.WHISPER, npc.getName(), line));
++				}
++			}, 800 + Rnd.get(1200) + (line.length() * 50L)); // typing takes time
+ 		}, onComplete));
+ 	}
+ 
+@@ -1088,6 +1093,11 @@
+ 	 */
+ 	private String callBrain(Player npc, String ownerName, PartyRole role, boolean partied, String mode, String message, String location)
+ 	{
++		final String own = LivingSpeech.answer(new LivingSpeech.Ask(npc.getName(), mode, ownerName, "", message, location, role.name().toLowerCase(), true, "in a party with you"));
++		if (own != null)
++		{
++			return own;
++		}
+ 		try
+ 		{
+ 			// Send the member's real level/class so it answers "what lvl are you?" truthfully (an Interlude
+--- a/java/org/l2jmobius/gameserver/managers/PhantomPartyManager.java
++++ b/java/org/l2jmobius/gameserver/managers/PhantomPartyManager.java
+@@ -231,7 +231,7 @@
+ 	static final int ADJACENT_MAX = 130;
+ 	private static final long ARRIVE_RANGE = 220; // close enough to the leader to say "here, inv me"
+ 	private static final long RECRUIT_TIMEOUT = 150000; // give up + despawn if never invited within this window
+-	static final long SPAWN_STAGGER = 500; // small gap so arrivals don't pop on one tile, but a full comp still assembles in a few seconds
++	static final long SPAWN_STAGGER = 4000; // people answer a shout one after another, a full party in half a minute
+ 	static final int FOLLOW_RANGE = 250;
+ 	// Formation follow: each member keeps a STABLE personal slot (own compass direction + distance) around the
+ 	// leader and moves to that slot, instead of the engine FOLLOW intention aimed at the leader itself - which
+--- a/java/org/l2jmobius/gameserver/network/serverpackets/CreatureSay.java
++++ b/java/org/l2jmobius/gameserver/network/serverpackets/CreatureSay.java
+@@ -24,6 +24,7 @@
+ import java.util.List;
+ 
+ import org.l2jmobius.commons.network.WritableBuffer;
++import org.l2jmobius.gameserver.livingpop.LivingSpeech;
+ import org.l2jmobius.gameserver.model.actor.Creature;
+ import org.l2jmobius.gameserver.model.actor.Player;
+ import org.l2jmobius.gameserver.network.GameClient;
+@@ -51,7 +52,7 @@
+ 		_sender = sender;
+ 		_chatType = chatType;
+ 		_senderName = senderName;
+-		_text = text;
++		_text = LivingSpeech.said(sender, text);
+ 		_fermataLine = LinkedChatLine.currentFor(text);
+ 		_fightChat = FightChat.currentFor(text);
+ 	}
+@@ -60,7 +61,7 @@
+ 	{
+ 		_sender = sender;
+ 		_chatType = chatType;
+-		_text = text;
++		_text = LivingSpeech.said(sender, text);
+ 		_fermataLine = LinkedChatLine.currentFor(text);
+ 		_fightChat = FightChat.currentFor(text);
+ 		if (sender != null)

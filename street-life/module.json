@@ -1,0 +1,15 @@
+{
+  "id": "street-life",
+  "name": "Street Life",
+  "version": "1.0.0",
+  "apiVersion": "1",
+  "entrypoint": "modules.streetlife.StreetLifeModule",
+  "description": "Living bots come up to players like people do: sell, buy, beg, buff, resurrect, and the greedy ones cheat in trades.",
+  "author": "InfinityScripter",
+  "priority": 200,
+  "database": {
+    "install": "sql/install.sql",
+    "remove": "sql/remove.sql",
+    "tables": ["street_life_held", "street_life_loot", "street_life_past"]
+  }
+}

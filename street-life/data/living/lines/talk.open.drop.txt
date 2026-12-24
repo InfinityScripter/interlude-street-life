@@ -1,0 +1,12 @@
+any | смотри, {item} выпал!
+any | {item} упал, прикинь
+any | {other}, мне {item} выпал сегодня
+any | не поверишь, {item} с обычного моба
+warm | у меня дроп) {item}!
+warm | день удался, {item} выпал)
+quiet | {item} выпал
+quiet | дроп был
+blunt | {item}, хоть что то
+blunt | наконец то нормальный дроп, {item}
+polite | сегодня повезло, {item}
+polite | мне досталась вещь, {item}

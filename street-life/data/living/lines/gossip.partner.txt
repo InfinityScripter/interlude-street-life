@@ -1,0 +1,13 @@
+any | с {other} нормально качаться
+any | {other} в пати не афкает
+any | ходили с {other}, экспа рекой
+any | {other} до последнего стоял, уважаю
+any | {other} в {zone} тащил
+warm | с {other} весело) зовите
+warm | {other} отличный напарник)
+quiet | {other} норм в пати
+quiet | хорошая пати с {other}
+blunt | {other} хоть играть умеет
+blunt | {other} не агрит лишнего, уже плюс
+polite | {other} прекрасный товарищ по пати
+polite | рекомендую {other}, надежный игрок
