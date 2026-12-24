@@ -63,7 +63,7 @@ jobs:
           export MYSQL_PWD=root
           mysql -uroot -e "create database l2jmobiusinterlude; create user l2@localhost identified by 'l2'; grant all on l2jmobiusinterlude.* to l2@localhost"
           for side in login game; do
-            cat "$SERVER"/db_installer/sql/$side/*.sql | mysql -uroot --init-command="set sql_mode=''" l2jmobiusinterlude
+            for file in "$SERVER"/db_installer/sql/$side/*.sql; do mysql -uroot --init-command="set sql_mode=''" l2jmobiusinterlude < "$file"; done
             sed -i -E 's/^(Login|User) *=.*/\1 = l2/; s/^Password *=.*/Password = l2/' "$SERVER/$side/config/Database.ini"
           done
       - name: Start the world
