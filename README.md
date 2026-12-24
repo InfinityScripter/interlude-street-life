@@ -21,18 +21,23 @@ Cheats can be switched off with one setting.
 
 ## Install
 
-You need Living Worlds **v0.5.25**, and it has to be **stopped**.
+You need Living Worlds **v0.5.25**, and it has to be **stopped**. If your server has no `jre` folder, you also need JDK 25.
+Make a copy of your database first, as before any change of the server.
 
 1. [Download this repository](https://github.com/InfinityScripter/interlude-street-life/archive/refs/heads/main.zip) and unpack it anywhere.
 2. **Windows:** drag your server folder onto `install.bat`. **Linux, macOS:** `./install.sh /path/to/server`
 3. Start the server. Bots begin to come up to you within several minutes.
 
 The installer compiles everything aside first. If anything does not fit your server, it stops and changes nothing.
-The old files are kept in `before-street-life` inside the server folder.
+The old files are kept in `before-street-life` inside the server folder. A second install keeps your `module.ini` and puts your old
+phrases there too.
 
-**Remove:** `install.bat C:\path\to\server undo` or `./install.sh /path/to/server undo`.
+**Remove:** `install.bat C:\path\to\server undo` or `./install.sh /path/to/server undo`. The server gets its own files and settings
+back. Things that cheats still hold are lost then, so win them back first. Three tables `street_life_*` stay in the database;
+[remove.sql](street-life/sql/remove.sql) drops them.
 
 **After an update of the server** its own `GameServer.jar` is back, and Street Life does not work until you install a version made for it.
+What the cheats hold waits in the database. If there is no such version yet, remove Street Life.
 
 ## Settings
 

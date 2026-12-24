@@ -244,9 +244,10 @@ public class StreetLifeModule implements GameModule
 	}
 
 	/** "Продам Bastard Sword": somebody who stands near comes to buy it, or to cheat. */
-	private void answerAd(Player player, String ad)
+	private void answerAd(Player player, String line)
 	{
-		final Weapon weapon = advertised(player, ad);
+		final String ad = ad(line);
+		final Weapon weapon = advertised(player, line);
 		if ((weapon == null) || _playing.containsKey(player.getObjectId()))
 		{
 			return;
@@ -274,8 +275,9 @@ public class StreetLifeModule implements GameModule
 	}
 
 	/** @return the weapon of an ad that somebody near may want or have, or null */
-	private Weapon advertised(Player player, String ad)
+	private Weapon advertised(Player player, String line)
 	{
+		final String ad = ad(line);
 		final boolean selling = ad.contains("wts");
 		if ((!selling && !ad.contains("wtb")) || !player.isInsideZone(ZoneId.PEACE))
 		{
@@ -286,7 +288,7 @@ public class StreetLifeModule implements GameModule
 		{
 			return (named != null) && (player.getInventory().getItemByItemId(named.getId()) != null) ? named : null;
 		}
-		return named == null ? Goods.wanted(ad, player, budget(player, false)) : Goods.isAround(named, player) ? named : null;
+		return named == null ? Goods.wanted(line, player, budget(player, false)) : Goods.isAround(named, player) ? named : null;
 	}
 
 	/** "Xanus кидала!" for the whole town: the cheat answers, and somebody near agrees. */
@@ -528,13 +530,13 @@ public class StreetLifeModule implements GameModule
 		if (((event.getChatType() == ChatType.TRADE) || (event.getChatType() == ChatType.SHOUT)) && isHuman(event.getPlayer()))
 		{
 			denounced(event.getPlayer(), event.getText());
-			ThreadPool.schedule(() -> answerAd(event.getPlayer(), ad(event.getText())), Rnd.get(8_000, 25_000));
+			ThreadPool.schedule(() -> answerAd(event.getPlayer(), event.getText()), Rnd.get(8_000, 25_000));
 		}
 		else if ((event.getChatType() == ChatType.GENERAL) && !event.getText().startsWith(".") && isHuman(event.getPlayer()))
 		{
-			if (advertised(event.getPlayer(), ad(event.getText())) != null)
+			if (advertised(event.getPlayer(), event.getText()) != null)
 			{
-				ThreadPool.schedule(() -> answerAd(event.getPlayer(), ad(event.getText())), Rnd.get(3_000, 8_000));
+				ThreadPool.schedule(() -> answerAd(event.getPlayer(), event.getText()), Rnd.get(3_000, 8_000));
 				return;
 			}
 			_aloud.heard(event.getPlayer(), event.getText());

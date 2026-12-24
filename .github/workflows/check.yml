@@ -27,11 +27,18 @@ jobs:
         run: install.bat "%CD%\server" < NUL
       - run: |
           grep "^TownTalk = True" server/game/modules/living-population/config/module.ini
-          test -f server/game/modules/street-life/module.json
           ! cmp -s server/libs/GameServer.jar official.jar
+          sed -i 's/^PauseMinutes = .*/PauseMinutes = 9/' server/game/modules/street-life/config/module.ini
+          echo "my phrase" >> server/game/modules/street-life/data/lines.txt
+      - name: Install over it
+        shell: cmd
+        run: install.bat "%CD%\server" < NUL
+      - run: |
+          grep "^PauseMinutes = 9" server/game/modules/street-life/config/module.ini
+          grep "my phrase" server/before-street-life/street-life-*/data/lines.txt
       - name: Undo
         shell: cmd
-        run: install.bat "%CD%\server" undo < NUL
+        run: install.bat "%CD%\server\" undo < NUL
       - run: |
           cmp server/libs/GameServer.jar official.jar
           cmp server/game/modules/living-population/config/module.ini official.ini
@@ -55,8 +62,10 @@ jobs:
           mkdir pack && tar -xzf pack.tar.gz -C pack
           SERVER=$(dirname "$(dirname "$(find pack -path '*/libs/GameServer.jar')")")
           echo "SERVER=$PWD/$SERVER" >> "$GITHUB_ENV"
-          ls "$SERVER"
           ./install.sh "$SERVER"
+          # Everybody is born at once. Only this module speaks Russian, so a Russian answer is its answer.
+          sed -i -E 's/^(ArrivalMode) *=.*/\1 = Fixed/; s/^(BirthBatch) *=.*/\1 = 0/' "$SERVER/game/modules/living-population/config/module.ini"
+          sed -i 's/^Latin = .*/Latin = False/' "$SERVER/game/modules/street-life/config/module.ini"
       - name: Database
         run: |
           sudo systemctl start mysql
@@ -78,10 +87,12 @@ jobs:
         run: |
           export MYSQL_PWD=l2
           for _ in $(seq 40); do
-            BOTS=$(mysql -ul2 l2jmobiusinterlude -N -e "select char_name from characters where account_name='living_population' and char_name regexp '^[A-Za-z]+$' limit 10" | tr '\n' ' ')
+            # The player is born among the humans.
+            BOTS=$(mysql -ul2 l2jmobiusinterlude -N -e "select name from living_population_bots where race='Human' and class_id=0 limit 20" | tr '\n' ' ')
             [ -n "$BOTS" ] && break; sleep 15
           done
-          node --openssl-legacy-provider test/hello.js $BOTS
-          ! grep -E "street-?life.*(Exception|Error)|at modules\.streetlife" "$SERVER/game/log/stdout.log"
+          node --openssl-legacy-provider test/hello.js $BOTS | tee talk.txt
+          grep -P '^\w+: .*[а-яё]' talk.txt
+          ! grep -iE "street[ -]?life.*(exception|error|failed)|at modules\.streetlife" "$SERVER/game/log/stdout.log"
       - if: failure()
         run: tail -n 80 "$SERVER"/login/log/stdout.log "$SERVER"/game/log/stdout.log

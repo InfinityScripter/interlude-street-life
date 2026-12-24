@@ -34,7 +34,8 @@ final class Goods
 	};
 
 	private static final String GRADES = "dcbas";
-	private static final Map<String, WeaponType> KINDS = Map.of("luk", WeaponType.BOW, "bow", WeaponType.BOW, "dag", WeaponType.DAGGER, "kinzhal", WeaponType.DAGGER, "mech", WeaponType.SWORD, "sword", WeaponType.SWORD, "pik", WeaponType.POLE, "kop", WeaponType.POLE, "dubin", WeaponType.BLUNT, "dual", WeaponType.DUAL);
+	/** How the words for a weapon begin after Words.fold. */
+	private static final Map<String, WeaponType> KINDS = Map.of("luk", WeaponType.BOW, "bov", WeaponType.BOW, "dag", WeaponType.DAGGER, "kinzhal", WeaponType.DAGGER, "mech", WeaponType.SWORD, "svord", WeaponType.SWORD, "pik", WeaponType.POLE, "kop", WeaponType.POLE, "dubin", WeaponType.BLUNT, "dual", WeaponType.DUAL);
 
 	/** Weapons people really own: sold by a real merchant or made by dwarves. */
 	private static final List<Weapon> WEAPONS = weapons();
@@ -68,10 +69,10 @@ final class Goods
 		return WEAPONS.stream().filter(weapon -> line.contains(weapon.getName().toLowerCase(Locale.ROOT))).max(Comparator.comparing(weapon -> weapon.getName().length())).orElse(null);
 	}
 
-	/** "куплю топ д лук", in the server's spelling. @return a weapon of the kind and grade that a line wants and this adena buys, or null */
+	/** "куплю топ д лук", as the player typed it. @return a weapon of the kind and grade that a line wants and this adena buys, or null */
 	static Weapon wanted(String line, Player player, int adena)
 	{
-		final List<String> words = Arrays.asList(line.split("[^a-z]+"));
+		final List<String> words = Words.fold(Words.split(line));
 		final WeaponType kind = KINDS.entrySet().stream().filter(one -> words.stream().anyMatch(word -> word.startsWith(one.getKey()))).map(Map.Entry::getValue).findFirst().orElse(null);
 		final int grade = IntStream.range(0, GRADES.length()).filter(one -> words.contains(GRADES.substring(one, one + 1))).map(one -> one + 1).findFirst().orElse(gradeOf(player));
 		return WEAPONS.stream().filter(weapon -> (weapon.getItemType() == kind) && (weapon.getCrystalType().getLevel() == grade) && isAround(weapon, player) && (fair(weapon) <= adena)).max(Comparator.comparing(Weapon::getReferencePrice)).orElse(null);

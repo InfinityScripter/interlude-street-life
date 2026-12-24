@@ -22,7 +22,8 @@ Who cheats: a bot with much greed and little loyalty (`BotTraits`), so the same 
 * Players below `RogueMinLevel` are left alone, one player is robbed at most once in `RoguePauseMinutes`, and a cheat asks
   for at most `RogueMaxAdena` percent of the purse. One cheat never robs the same player twice while it holds his things.
 * Stolen things do not go into the bots' economy. They lie in the table `street_life_loot` until the robbed
-  player kills the cheat: then his things fall to the ground, and he may pick them up first for 15 seconds.
+  player kills the cheat: then his things fall to the ground, and he may pick them up first for 15 seconds. Without the
+  module nobody can win them back: they stay in the table until it is dropped with `sql/remove.sql`.
 * After a trick the cheat hides on a hunting ground of its level, not in another town: a `WITNESS` names the place, and
   there it can be killed without karma. Honest bots also warn others by name: "с X не торгуйте, он Y кинул".
 * An honest bot that sharpens a weapon writes the owner down in `street_life_held` first (`Held.java`). When the player leaves,
