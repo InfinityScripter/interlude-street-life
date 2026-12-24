@@ -29,11 +29,13 @@ Make a copy of your database first, as before any change of the server.
 3. Start the server. Bots begin to come up to you within several minutes.
 
 The installer compiles everything aside first. If anything does not fit your server, it stops and changes nothing.
-The old files are kept in `before-street-life` inside the server folder. A second install keeps your `module.ini` and puts your old
-phrases there too.
+The old files are kept in `before-street-life` inside the server folder. A second install keeps Street Life's `module.ini` and puts
+your old phrases there too. Every install sets `TownTalk`, `LivingTradeAdIntervalSeconds` and `LivingTradeAdBotCooldownMinutes` of the
+Living Population module.
 
 **Remove:** `install.bat C:\path\to\server undo` or `./install.sh /path/to/server undo`. The server gets its own files and settings
-back. Things that cheats still hold are lost then, so win them back first. Three tables `street_life_*` stay in the database;
+back. Things that cheats still hold are lost then, so win them back first. If the server has crashed, start and stop it once
+before: an honest bot may still hold a weapon it was enchanting. Three tables `street_life_*` stay in the database;
 [remove.sql](street-life/sql/remove.sql) drops them.
 
 **After an update of the server** its own `GameServer.jar` is back, and Street Life does not work until you install a version made for it.

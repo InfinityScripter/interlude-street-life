@@ -107,7 +107,9 @@ public class Install
 		{
 			throw new IllegalStateException("This server is " + version + ", Street Life is made for " + VERSION + ". Nothing was changed.");
 		}
-		final Path work = Files.createTempDirectory(_server, "street-life-work");
+		final Path work = _server.resolve("street-life-work");
+		delete(work); // left by an install that was killed
+		Files.createDirectory(work);
 		try
 		{
 			install(work);
@@ -138,24 +140,30 @@ public class Install
 			}
 		}
 		compile(work.resolve("module"), jar, _here.resolve("street-life/scripts"), "-encoding", "UTF-8", "-source", "8");
+		final Path module = work.resolve("street-life");
+		copy(_here.resolve("street-life"), module);
+		final Path config = _module.resolve("config/module.ini");
+		if (Files.exists(config))
+		{
+			Files.copy(config, module.resolve("config/module.ini"), StandardCopyOption.REPLACE_EXISTING);
+		}
 
 		Files.createDirectories(_old);
 		if (!again)
 		{
-			Files.copy(_jar, _oldJar, StandardCopyOption.REPLACE_EXISTING);
+			Files.move(Files.copy(_jar, work.resolve("old.jar")), _oldJar, StandardCopyOption.ATOMIC_MOVE);
 		}
 		// After an update of the server the settings are still ours, the first copy is the player's.
 		if (!Files.exists(_oldSettings))
 		{
-			Files.copy(_settings, _oldSettings);
+			Files.move(Files.copy(_settings, work.resolve("old.ini")), _oldSettings, StandardCopyOption.ATOMIC_MOVE);
 		}
 		Files.move(jar, _jar, StandardCopyOption.ATOMIC_MOVE);
 		final Path before = putAside();
-		copy(_here.resolve("street-life"), _module);
-		if ((before != null) && Files.exists(before.resolve("config/module.ini")))
+		Files.move(module, _module);
+		if (before != null)
 		{
-			Files.copy(before.resolve("config/module.ini"), _module.resolve("config/module.ini"), StandardCopyOption.REPLACE_EXISTING);
-			System.out.println("Your settings are kept. The phrases are new, the old ones are in " + before);
+			System.out.println("Your module.ini of Street Life is kept. The phrases are new, the old ones are in " + before);
 		}
 		set(SETTINGS);
 	}
@@ -169,6 +177,10 @@ public class Install
 		// An update of the server has already put its own jar in place of ours, that one stays.
 		if (isOurs())
 		{
+			if (!Files.exists(_oldJar))
+			{
+				throw new IllegalStateException("The server's own jar is gone from " + _old + ". Put the GameServer.jar of your server's release into libs and start this again. Nothing was changed.");
+			}
 			Files.move(_oldJar, _jar, StandardCopyOption.ATOMIC_MOVE);
 		}
 		final String before = Files.readString(_oldSettings, StandardCharsets.ISO_8859_1);
@@ -200,17 +212,17 @@ public class Install
 		{
 			return null;
 		}
-		return Files.move(_module, _old.resolve("street-life-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))));
+		return Files.move(_module, _old.resolve("street-life-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"))));
 	}
 
 	/** A running server that loses its jar can not save the world when it stops. */
 	private void checkStopped() throws IOException
 	{
 		final Path config = _server.resolve("game/config/Server.ini");
-		final Matcher port = line("GameserverPort").matcher(Files.exists(config) ? Files.readString(config, StandardCharsets.ISO_8859_1) : "");
+		final Matcher port = Pattern.compile("(?m)^GameserverPort[ \\t]*=[ \\t]*(\\d+)").matcher(Files.exists(config) ? Files.readString(config, StandardCharsets.ISO_8859_1) : "");
 		try (Socket socket = new Socket())
 		{
-			socket.connect(new InetSocketAddress("127.0.0.1", port.find() ? Integer.parseInt(port.group(2)) : 7777), 1000);
+			socket.connect(new InetSocketAddress("127.0.0.1", port.find() ? Integer.parseInt(port.group(1)) : 7777), 1000);
 		}
 		catch (IOException e)
 		{
